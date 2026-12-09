@@ -1,0 +1,18 @@
+.venv
+__pycache__
+.env
+database.sqlite
+.git
+.gitignore
+*.pyc
+*.pyo
+.DS_Store
+
+# Local configuration and generated artifacts
+.env
+.env.*
+!.env.example
+.claude/
+.git/
+*.pem
+*.key
