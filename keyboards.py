@@ -18,10 +18,12 @@ def main_menu_keyboard(show_checkin: bool = False, show_archive: bool = False) -
         [KeyboardButton(text=BTN_EDIT_HISTORY),  KeyboardButton(text=BTN_SETTINGS)],
     ]
     if show_checkin:
-        rows.append([KeyboardButton(text=BTN_CHECKIN_YESTERDAY)])
+        rows.insert(0, [KeyboardButton(text=BTN_CHECKIN_YESTERDAY)])
     if show_archive:
         rows.append([KeyboardButton(text=BTN_ARCHIVE)])
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+    return ReplyKeyboardMarkup(
+        keyboard=rows, resize_keyboard=True, input_field_placeholder="Выбери действие или напиши мне"
+    )
 
 def start_date_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -30,14 +32,18 @@ def start_date_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="❌ отмена",                callback_data="close_settings")],
     ])
 
-def settings_keyboard(silent: bool, policy: DayStatus, time: str) -> InlineKeyboardMarkup:
-    s_icon = "🔇" if silent else "🔊"
+def settings_keyboard(
+    silent: bool, policy: DayStatus, time: str, daily_facts: bool = True
+) -> InlineKeyboardMarkup:
+    sound = "🔇 Звук: выкл." if silent else "🔊 Звук: вкл."
+    fact_state = "вкл." if daily_facts else "выкл."
     policy_val = policy.value if hasattr(policy, "value") else policy
     p_icon = "⚠️ срыв" if policy_val == DayStatus.fail.value else "⏭ пропуск"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"⏰ отчёт в: {time}",      callback_data="set_time_prompt")],
-        [InlineKeyboardButton(text="🌍 сменить пояс",           callback_data="set_tz_prompt")],
-        [InlineKeyboardButton(text=f"{s_icon} без звука",      callback_data="toggle_silent")],
+        [InlineKeyboardButton(text=f"⏰ Напоминание: {time}",      callback_data="set_time_prompt")],
+        [InlineKeyboardButton(text="🌍 Часовой пояс",           callback_data="set_tz_prompt")],
+        [InlineKeyboardButton(text=sound,      callback_data="toggle_silent")],
+        [InlineKeyboardButton(text=f"✨ Факт дня: {fact_state}", callback_data="toggle_daily_facts")],
         [InlineKeyboardButton(text=f"🔄 если забыл: {p_icon}", callback_data="toggle_policy")],
         [InlineKeyboardButton(text="🧊 купить заморозки",       callback_data="buy_freeze_menu")],
         [InlineKeyboardButton(text="❌ закрыть",                callback_data="close_settings")],

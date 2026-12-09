@@ -15,7 +15,7 @@ from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import (
     Message, CallbackQuery, InlineKeyboardButton,
     InlineKeyboardMarkup, FSInputFile, ErrorEvent,
-    LabeledPrice, PreCheckoutQuery
+    LabeledPrice, LinkPreviewOptions, PreCheckoutQuery
 )
 from sqlalchemy import select, and_, update, func
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -23,6 +23,8 @@ from dotenv import load_dotenv
 
 from database import async_session_maker, init_db, engine
 from models import User, Challenge, ChallengeDay, ChallengeStatus, DayStatus, PartnerInvite
+from facts import render_fact
+from fact_delivery import reserve_fact
 from states import ChallengeState
 from keyboards import (
     main_menu_keyboard, settings_keyboard, freeze_keyboard, set_main_menu, start_date_keyboard,
@@ -486,110 +488,10 @@ async def get_ai_motivation(context: str) -> str:
     except Exception:
         return random.choice(TIPS)
 
-ANIMAL_FACT_SYSTEM_PROMPT = (
-    "Ты — бот, который раз в день утром присылает пользователю один свежий, забавный "
-    "или удивительный факт про животных — что-то живое из интернета, а не избитую "
-    "классику. Используй поиск, чтобы по возможности зацепить что-то актуальное — "
-    "новость про животных, необычное поведение, случай за последние дни или недели. "
-    "Пиши живо, без канцелярита и без вступлений вроде «а знаете ли вы». "
-    "1-3 предложения. Если не уверен в достоверности факта — выбери более безопасный "
-    "и точно проверенный, не выдумывай. "
-    "ЯЗЫК ОТВЕТА — ТОЛЬКО РУССКИЙ. Даже если источники в поиске на украинском, "
-    "английском или любом другом языке — переведи и напиши ответ полностью по-русски. "
-    "Ни одного слова на другом языке, никакой смеси языков."
-)
-
-ANIMAL_FACTS_FALLBACK = [
-    "осьминоги пробуют вкус лапами — рецепторы у них прямо на присосках 🐙",
-    "у улитки около 14 000 зубов, и все они находятся на языке 🐌",
-    "жирафы спят всего 30-120 минут в сутки, часто стоя 🦒",
-    "у осьминогов три сердца, и два из них перестают биться, когда он плывёт 🐙",
-    "кошки не чувствуют сладкий вкус — нужный для этого рецептор у них не работает 🐱",
-    "пингвины делают предложение партнёру, вручая один особенно гладкий камешек 🐧",
-]
-
-HISTORY_FACT_SYSTEM_PROMPT = (
-    "Ты — бот, который раз в день в обед присылает пользователю один интересный "
-    "исторический факт — что-то не самое избитое, желательно с деталью, которая "
-    "удивляет. Можно опираться на поиск, чтобы освежить память или найти малоизвестный "
-    "случай — историческая тема не бывает «устаревшей», в отличие от новостей. "
-    "Пиши живо, без канцелярита и без вступлений вроде «а знаете ли вы». "
-    "1-3 предложения. Если не уверен в достоверности факта — выбери более безопасный "
-    "и точно проверенный, не выдумывай. "
-    "ЯЗЫК ОТВЕТА — ТОЛЬКО РУССКИЙ. Даже если источники в поиске на украинском, "
-    "английском или любом другом языке — переведи и напиши ответ полностью по-русски. "
-    "Ни одного слова на другом языке, никакой смеси языков."
-)
-
-HISTORY_FACTS_FALLBACK = [
-    "самая короткая война в истории длилась 38 минут — между Великобританией и Занзибаром в 1896 году ⚔️",
-    "Клеопатра жила ближе по времени к запуску первых спутников, чем к постройке пирамиды Хеопса 🏺",
-    "Оксфордский университет старше империи ацтеков 🏛",
-    "первый в мире светофор появился в Лондоне в 1868 году — и взорвался спустя месяц ⚡",
-    "во время строительства Эйфелевой башни парижские деятели искусства требовали её снести, называя «уродливым скелетом» 🗼",
-    "у Наполеона было поместье на острове Эльба — и он успел провести там муниципальную реформу за 300 дней ссылки 🏝",
-]
-
-FACT_KINDS = {
-    "animal": {
-        "system_prompt": ANIMAL_FACT_SYSTEM_PROMPT,
-        "prompt": "пришли один свежий забавный факт про животных на сегодня.",
-        "fallback": ANIMAL_FACTS_FALLBACK,
-        "label": "🐾 факт дня про животных",
-    },
-    "history": {
-        "system_prompt": HISTORY_FACT_SYSTEM_PROMPT,
-        "prompt": "пришли один интересный исторический факт на сегодня.",
-        "fallback": HISTORY_FACTS_FALLBACK,
-        "label": "📜 исторический факт дня",
-    },
-}
-
-# Явный список 50/50, а не list(FACT_KINDS.keys()): если позже добавится третья
-# тема, пропорция между animal/history не должна незаметно съехать на 1/3.
-FACT_KIND_CHOICES = ("animal", "history")
-
-def pick_fact_kind() -> str:
-    """Равновероятный выбор темы факта — 50% animal, 50% history."""
-    return random.choice(FACT_KIND_CHOICES)
-
-# Буквы, которых нет в русском алфавите, но которые типичны для украинского —
-# если grounded-поиск подтянул источник на другом языке и модель ответила не
-# по-русски вопреки системному промпту, это довольно надёжно её выдаёт.
-_NON_RUSSIAN_LETTERS = set("іїєґІЇЄҐ")
-
-def _looks_non_russian(text: str) -> bool:
-    return any(ch in _NON_RUSSIAN_LETTERS for ch in text)
-
-async def get_fun_fact(kind: str, context: str = "") -> str:
-    """Отдельный (не через очередь) вызов AI с поиском — раз в день на пользователя,
-    поэтому нет смысла делить с быстрой очередью мотивационных реплик."""
-    cfg = FACT_KINDS[kind]
-    if not GEMINI_API_KEY:
-        return random.choice(cfg["fallback"])
-    prompt = cfg["prompt"]
-    if context:
-        prompt += f" {context}"
-    try:
-        text = await _call_gemini(
-            prompt,
-            system_prompt=cfg["system_prompt"],
-            grounded=True,
-            clean=False,
-            max_tokens=150,
-            timeout=15.0,
-        )
-        if _looks_non_russian(text):
-            logger.warning(f"факт ({kind}) пришёл не на русском, ухожу на фолбэк: {text!r}")
-            return random.choice(cfg["fallback"])
-        return text
-    except Exception:
-        return random.choice(cfg["fallback"])
-
 def build_check_kb(cid: int, d_str: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="победа ✅",  callback_data=f"save_{cid}_{d_str}_success"),
-        InlineKeyboardButton(text="срыв 😔",    callback_data=f"save_{cid}_{d_str}_fail"),
+        InlineKeyboardButton(text="✅ получилось",  callback_data=f"save_{cid}_{d_str}_success"),
+        InlineKeyboardButton(text="↩️ не получилось",    callback_data=f"save_{cid}_{d_str}_fail"),
     ]])
 
 async def build_stats_text(session, user) -> tuple[str, InlineKeyboardMarkup]:
@@ -802,8 +704,8 @@ async def cmd_help(message: Message):
 
         "📊 статистика за неделю приходит автоматически каждое воскресенье в 20:00\n"
         "💡 мотивация от AI — по средам и воскресеньям в 12:00\n"
-        "🎲 факт дня (про животных или исторический) — в 10:00\n"
-        "не хочешь ждать — /fact пришлёт факт сразу\n\n"
+        "✨ факт дня — в 10:00 по твоему времени. Можно выключить в настройках.\n"
+        "/fact — новый факт без ожидания\n\n"
         "/cancel — отменить любое действие\n"
         "/faq — частые вопросы и советы по мотивации",
         parse_mode=ParseMode.HTML,
@@ -1042,31 +944,29 @@ async def cmd_start(message: Message, state: FSMContext):
             ]])
             await send_with_image(
                 message, "media/welcome.jpg",
-                "привет 👋\n\n"
-                "это бот, который помогает реально бросить вредные привычки.\n"
-                "не мотивационные цитаты — а стрики, которые жалко терять 🔥\n\n"
-                "<b>шаг 1 из 2</b> — настройка уведомлений ⏰\n"
-                "напиши который сейчас час — просто цифра, например: <code>14</code>",
+                "<b>Привет! Давай начнем с одной привычки 👋</b>\n\n"
+                "Я буду напоминать отметиться и показывать, как растет твоя серия дней.\n\n"
+                "<b>1 из 2 · Часовой пояс</b>\n"
+                "Который у тебя сейчас час? Например, в 14:30 напиши <code>14</code>.",
                 reply_markup=kb_cancel
             )
             await state.set_state(ChallengeState.waiting_for_time)
         else:
-            async with async_session_maker() as session:
-                active = (await session.execute(
-                    select(Challenge).where(and_(
-                        Challenge.user_id == user.id,
-                        Challenge.status == ChallengeStatus.active
-                    ))
-                )).scalars().all()
+            active = (await session.execute(
+                select(Challenge).where(and_(
+                    Challenge.user_id == user.id,
+                    Challenge.status == ChallengeStatus.active
+                ))
+            )).scalars().all()
             if active:
                 lines = "\n".join(
                     f"  {get_challenge_name(c)} — {c.current_streak} {plural_days(c.current_streak)} 🔥"
                     for c in active
                 )
-                text = f"с возвращением! 👋\n\n{lines}\n\nпродолжаем?"
+                text = f"Твои активные челленджи 👋\n\n{lines}"
             else:
-                text = "с возвращением! 👋 пора запустить первый челлендж?"
-            await message.answer(text, reply_markup=main_menu_keyboard())
+                text = "С возвращением! Жми «🎯 новый челлендж», чтобы выбрать привычку."
+            await message.answer(text, reply_markup=await smart_menu(session, user))
 
 @router.message(StateFilter(ChallengeState.waiting_for_time))
 async def set_timezone(message: Message, state: FSMContext):
@@ -2304,8 +2204,9 @@ async def open_settings(message: Message, state: FSMContext):
             select(User).where(User.telegram_id == message.from_user.id)
         )).scalar_one()
         await message.answer(
-            "подкрутим настройки под тебя? ⚙️",
-            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time)
+            "⚙️ <b>Настройки</b>\n\nЗдесь можно изменить время напоминаний, звук и рассылку фактов.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time, u.daily_facts_enabled)
         )
 
 @router.callback_query(F.data == "set_tz_prompt")
@@ -2462,15 +2363,18 @@ async def save_challenge_time(message: Message, state: FSMContext):
         )
 
 
-@router.callback_query(F.data.in_({"toggle_silent", "toggle_policy"}))
+@router.callback_query(F.data.in_({"toggle_silent", "toggle_policy", "toggle_daily_facts"}))
 async def toggles(callback: CallbackQuery):
     async with async_session_maker() as session:
         u = (await session.execute(
-            select(User).where(User.telegram_id == callback.from_user.id)
+            select(User).where(User.telegram_id == callback.from_user.id).with_for_update()
         )).scalar_one()
         if callback.data == "toggle_silent":
             u.silent_mode = not u.silent_mode
             toast = "🔕 уведомления без звука" if u.silent_mode else "🔔 уведомления со звуком"
+        elif callback.data == "toggle_daily_facts":
+            u.daily_facts_enabled = not u.daily_facts_enabled
+            toast = "Факт дня включен" if u.daily_facts_enabled else "Факт дня выключен. /fact по-прежнему работает"
         else:
             u.missed_day_policy = (
                 DayStatus.fail if u.missed_day_policy == DayStatus.skip else DayStatus.skip
@@ -2478,7 +2382,7 @@ async def toggles(callback: CallbackQuery):
             toast = "😵 пропущенный день → срыв" if u.missed_day_policy == DayStatus.fail else "⏭ пропущенный день → автопропуск"
         await session.commit()
         await callback.message.edit_reply_markup(
-            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time)
+            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time, u.daily_facts_enabled)
         )
         await callback.answer(toast)
 
@@ -2794,46 +2698,49 @@ async def weekly_stats_task(bot: Bot):
                 logger.warning(f"не удалось отправить недельную сводку user_id={u.telegram_id}", exc_info=True)
 
 async def daily_fact_task(bot: Bot) -> None:
-    """Раз в день, в 10:00 по локальному времени пользователя — один факт,
-    тема 50/50 между animal и history (см. pick_fact_kind)."""
+    """Send at most one new fact per user in their local 10:00 hour."""
+    now_utc = datetime.now(timezone.utc)
     async with async_session_maker() as session:
-        now_utc = datetime.now(timezone.utc)
-        res = await session.execute(select(User))
-        for u in res.scalars():
-            if u.utc_offset is None:
-                continue  # ещё не прошёл онбординг
-            local_t = now_utc + timedelta(hours=u.utc_offset)
-            if local_t.hour != 10:
-                continue
-            user_today = local_t.date()
-            if u.last_fun_fact_at == user_today:
-                continue
+        candidates = (await session.execute(
+            select(User.telegram_id, User.utc_offset, User.last_fun_fact_at)
+            .where(User.utc_offset.is_not(None), User.daily_facts_enabled.is_(True))
+        )).all()
 
-            kind = pick_fact_kind()
-            fact = await get_fun_fact(kind, voice_hint(u))
+    for telegram_id, offset, last_sent in candidates:
+        local_time = now_utc + timedelta(hours=offset)
+        if local_time.hour != 10 or last_sent == local_time.date():
+            continue
+        try:
+            async with async_session_maker() as session:
+                reserved = await reserve_fact(session, telegram_id, now_utc=now_utc)
+            if reserved is None:
+                continue
+            fact, silent = reserved
+            await bot.send_message(
+                telegram_id,
+                render_fact(fact, scheduled=True),
+                parse_mode=ParseMode.HTML,
+                disable_notification=silent,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+        except Exception:
+            logger.warning("не удалось отправить факт дня", exc_info=True)
 
-            try:
-                await bot.send_message(
-                    u.telegram_id,
-                    f"{FACT_KINDS[kind]['label']}\n\n{fact}",
-                    parse_mode=ParseMode.HTML,
-                    disable_notification=u.silent_mode
-                )
-                u.last_fun_fact_at = user_today
-                await session.commit()
-            except Exception:
-                logger.warning(f"не удалось отправить факт ({kind}) user_id={u.telegram_id}", exc_info=True)
 
 @router.message(Command("fact"))
 async def cmd_fact(message: Message):
-    """Факт по требованию — любого типа, сразу, без ожидания расписания."""
-    kind = pick_fact_kind()
     async with async_session_maker() as session:
-        u = (await session.execute(
-            select(User).where(User.telegram_id == message.from_user.id)
-        )).scalar_one_or_none()
-    fact = await get_fun_fact(kind, voice_hint(u) if u else "")
-    await message.answer(f"{FACT_KINDS[kind]['label']}\n\n{fact}", parse_mode=ParseMode.HTML)
+        reserved = await reserve_fact(session, message.from_user.id)
+    if reserved is None:
+        await message.answer("Кажется, ты уже видел все факты из подборки. Повторять их не буду 🙂")
+        return
+    fact, _ = reserved
+    await message.answer(
+        render_fact(fact, scheduled=False),
+        parse_mode=ParseMode.HTML,
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
 
 @router.message(Command("faq"))
 async def cmd_faq(message: Message):
@@ -2954,7 +2861,7 @@ async def fallback_echo(message: Message):
     user_text = message.text
 
     # запоминаем как человек обычно пишет — потом используем это в AI-репликах
-    # (мотивация, напоминания, факт дня), чтобы бот звучал не как шаблон
+    # (мотивация и напоминания), чтобы бот звучал не как шаблон
     voice_sample = user_text.strip().replace("\n", " ")[:300]
     if voice_sample:
         async with async_session_maker() as session:
