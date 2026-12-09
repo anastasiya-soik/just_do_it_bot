@@ -33,10 +33,11 @@ def start_date_keyboard() -> InlineKeyboardMarkup:
     ])
 
 def settings_keyboard(
-    silent: bool, policy: DayStatus, time: str, daily_facts: bool = True
+    silent: bool, policy: DayStatus, time: str, daily_facts: bool = True, monthly_reports: bool = True
 ) -> InlineKeyboardMarkup:
     sound = "🔇 Звук: выкл." if silent else "🔊 Звук: вкл."
     fact_state = "вкл." if daily_facts else "выкл."
+    month_state = "вкл." if monthly_reports else "выкл."
     policy_val = policy.value if hasattr(policy, "value") else policy
     p_icon = "⚠️ срыв" if policy_val == DayStatus.fail.value else "⏭ пропуск"
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -44,6 +45,7 @@ def settings_keyboard(
         [InlineKeyboardButton(text="🌍 Часовой пояс",           callback_data="set_tz_prompt")],
         [InlineKeyboardButton(text=sound,      callback_data="toggle_silent")],
         [InlineKeyboardButton(text=f"✨ Факт дня: {fact_state}", callback_data="toggle_daily_facts")],
+        [InlineKeyboardButton(text=f"📊 Отчет за месяц: {month_state}", callback_data="toggle_monthly_reports")],
         [InlineKeyboardButton(text=f"🔄 если забыл: {p_icon}", callback_data="toggle_policy")],
         [InlineKeyboardButton(text="🧊 купить заморозки",       callback_data="buy_freeze_menu")],
         [InlineKeyboardButton(text="❌ закрыть",                callback_data="close_settings")],

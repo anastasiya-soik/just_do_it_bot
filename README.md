@@ -15,6 +15,7 @@ Telegram bot for breaking bad habits. Track streaks, get AI coaching, earn stars
 - Gentle AI nudge when you forget to check in
 - Sourced daily facts at 10:00 local time, with an opt-out in settings. `/fact` shares the same persistent, per-user history; once the catalog is exhausted, no old facts are recycled.
 - Weekly digest with AI commentary
+- Monthly per-challenge report on the 1st at 19:00 local time (optional), plus 7-day and monthly views with a calendar in My Progress
 - Gamification: XP, ranks, heatmap of last 7 days
 - Telegram Stars for premium (custom challenges, extra freezes)
 - History editor (fix past days)
@@ -102,6 +103,7 @@ Telegram бот для отказа от вредных привычек. Стр
 - Мягкое AI-напоминание, если забыл отметиться
 - Факт со ссылкой на источник в 10:00 по местному времени. Рассылку можно отключить в настройках. Команда `/fact` использует ту же историю, поэтому факты не повторяются, даже после перезапуска.
 - Еженедельная сводка с AI-комментарием
+- Сводка за месяц по челленджам 1-го числа в 19:00 по местному времени. В «Моем прогрессе» доступны 7 дней, месяц и календарь, рассылка отключается отдельно.
 - Геймификация: XP, ранги, тепловая карта за 7 дней
 - Telegram Stars для премиума (свои челленджи, доп заморозки)
 - Редактор истории (переправить прошедший день)
