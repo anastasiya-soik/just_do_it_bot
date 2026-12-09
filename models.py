@@ -1,7 +1,7 @@
 from __future__ import annotations
 import enum
 from datetime import date
-from sqlalchemy import Date, Enum, ForeignKey, Index, Integer, String, Boolean, BigInteger, UniqueConstraint
+from sqlalchemy import Date, Enum, ForeignKey, Index, Integer, String, Boolean, BigInteger, UniqueConstraint, true
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -40,6 +40,7 @@ class User(Base):
     last_weekly_stats_at:  Mapped[date | None] = mapped_column(Date, nullable=True)
     last_motivation_at:    Mapped[date | None] = mapped_column(Date, nullable=True)
     last_fun_fact_at:      Mapped[date | None] = mapped_column(Date, nullable=True)  # факт дня, 10:00
+    daily_facts_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     xp:               Mapped[int]         = mapped_column(Integer, default=0)
 
     # короткий образец того, как пользователь сам пишет боту (см. fallback_echo) —
@@ -54,6 +55,13 @@ class User(Base):
     challenges: Mapped[list["Challenge"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+
+
+class FactDelivery(Base):
+    __tablename__ = "fact_deliveries"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    fact_key: Mapped[str] = mapped_column(String(100), primary_key=True)
 
 
 class Challenge(Base):
