@@ -9,6 +9,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bot_test
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: bot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bot_test -d bot_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -26,7 +40,9 @@ jobs:
           pip install -r requirements.txt
 
       - name: Check that all modules compile
-        run: python -m py_compile main.py database.py models.py keyboards.py states.py
+        run: python -m py_compile main.py database.py models.py keyboards.py states.py facts.py fact_delivery.py
 
       - name: Run tests
+        env:
+          TEST_POSTGRES_DSN: postgresql+asyncpg://bot_test:local_test_only@127.0.0.1:5432/bot_test
         run: python -m pytest tests/ -v
