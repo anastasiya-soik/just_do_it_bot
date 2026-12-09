@@ -40,6 +40,8 @@ class User(Base):
     last_weekly_stats_at:  Mapped[date | None] = mapped_column(Date, nullable=True)
     last_motivation_at:    Mapped[date | None] = mapped_column(Date, nullable=True)
     last_fun_fact_at:      Mapped[date | None] = mapped_column(Date, nullable=True)  # факт дня, 10:00
+    monthly_reports_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    last_monthly_report_for: Mapped[date | None] = mapped_column(Date, nullable=True)
     daily_facts_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     xp:               Mapped[int]         = mapped_column(Integer, default=0)
 
@@ -77,6 +79,7 @@ class Challenge(Base):
     )
     start_date:     Mapped[date]            = mapped_column(Date)
     target_date:    Mapped[date | None]     = mapped_column(Date, nullable=True)
+    archived_at: Mapped[date | None] = mapped_column(Date, nullable=True)
     completed_at:   Mapped[date | None]     = mapped_column(Date, nullable=True)
     current_streak: Mapped[int]             = mapped_column(Integer, default=0)
     longest_streak: Mapped[int]             = mapped_column(Integer, default=0)
@@ -107,6 +110,8 @@ class ChallengeDay(Base):
     status:       Mapped[DayStatus] = mapped_column(Enum(DayStatus, native_enum=False))
 
     challenge: Mapped["Challenge"] = relationship(back_populates="days")
+
+    is_automatic: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("challenge_id", "date", name="_challenge_date_uc"),
