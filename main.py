@@ -25,6 +25,11 @@ from database import async_session_maker, init_db, engine
 from models import User, Challenge, ChallengeDay, ChallengeStatus, DayStatus, PartnerInvite
 from facts import render_fact
 from fact_delivery import reserve_fact
+from progress_reports import (
+    MONTHS, PAGE_SIZE, load_progress, month_bounds, previous_month,
+    render_calendar, render_summary, report_due, reserve_monthly_report,
+)
+
 from states import ChallengeState
 from keyboards import (
     main_menu_keyboard, settings_keyboard, freeze_keyboard, set_main_menu, start_date_keyboard,
@@ -1070,7 +1075,86 @@ async def my_challenges_cmd(message: Message):
             select(User).where(User.telegram_id == message.from_user.id)
         )).scalar_one()
         report, kb_delete = await build_stats_text(session, u)
+        kb_delete.inline_keyboard.insert(0, progress_tabs())
         await message.answer(report, reply_markup=kb_delete, parse_mode=ParseMode.HTML)
+
+def progress_tabs():
+    return [
+        InlineKeyboardButton(text="7 дней", callback_data="pweek:0"),
+        InlineKeyboardButton(text="Месяц", callback_data="pmonth:current:0"),
+    ]
+
+
+def period_buttons(rows, page, batch, month, today):
+    buttons = [progress_tabs()]
+    ref = f"pmonth:{month:%Y%m}" if month else "pweek"
+    if month:
+        prev = previous_month(month)
+        next_month = month_bounds(month)[1] + timedelta(days=1)
+        months = [InlineKeyboardButton(text="◀ Месяц", callback_data=f"pmonth:{prev:%Y%m}:0")]
+        if next_month <= today:
+            months.append(InlineKeyboardButton(text="Месяц ▶", callback_data=f"pmonth:{next_month:%Y%m}:0"))
+        buttons.append(months)
+        for c, _, _, _ in batch:
+            buttons.append([InlineKeyboardButton(
+                text=f"🗓 {get_challenge_name(c)[:48]}",
+                callback_data=f"pmcal:{month:%Y%m}:{page}:{c.id}",
+            )])
+    pages = []
+    if page:
+        pages.append(InlineKeyboardButton(text="◀ Челленджи", callback_data=f"{ref}:{page - 1}"))
+    if (page + 1) * PAGE_SIZE < len(rows):
+        pages.append(InlineKeyboardButton(text="Челленджи ▶", callback_data=f"{ref}:{page + 1}"))
+    if pages:
+        buttons.append(pages)
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+@router.callback_query(F.data.regexp(r"^(pweek:[0-9]{1,6}|pmonth:(current|[0-9]{6}):[0-9]{1,6}|pmcal:[0-9]{6}:[0-9]{1,6}:[0-9]{1,10})$"))
+async def show_progress_period(callback: CallbackQuery):
+    mode, *args = callback.data.split(":")
+    async with async_session_maker() as session:
+        user = (await session.execute(
+            select(User).where(User.telegram_id == callback.from_user.id)
+        )).scalar_one_or_none()
+        if user is None:
+            return await callback.answer("Сначала открой /start.")
+        today = (datetime.now(timezone.utc) + timedelta(hours=user.utc_offset or 0)).date()
+        if mode == "pweek":
+            first, last = today - timedelta(days=6), today
+            page = int(args[0])
+            month = None
+            title = f"7 дней · {first:%d.%m}–{last:%d.%m}"
+        else:
+            try:
+                month = today.replace(day=1) if args[0] == "current" else date(
+                    int(args[0][:4]), int(args[0][4:]), 1
+                )
+            except ValueError:
+                return await callback.answer("Не удалось открыть этот месяц.")
+            if month > today or month.year < 1900:
+                return await callback.answer("Нет данных за этот месяц.")
+            first, last = month_bounds(month)
+            last = min(last, today)
+            page = int(args[1])
+            title = f"{MONTHS[month.month - 1]} {month.year}"
+        rows = await load_progress(session, user.id, first, last)
+        if mode == "pmcal":
+            row = next((r for r in rows if r[0].id == int(args[2])), None)
+            if row is None:
+                return await callback.answer("Не нашла этот челлендж в выбранном месяце.")
+            c, _, window, marks = row
+            text = render_calendar(get_challenge_name(c), first, month_bounds(first)[1], window, marks)
+            kb = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="← К отчету", callback_data=f"pmonth:{month:%Y%m}:{page}")
+            ]])
+        else:
+            text, page, batch = render_summary(title, rows, get_challenge_name, page)
+            kb = period_buttons(rows, page, batch, month, today)
+    await callback.answer()
+    if callback.message.html_text != text or callback.message.reply_markup != kb:
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
 
 @router.message(F.text == BTN_CHECKIN_YESTERDAY)
 async def checkin_yesterday_cmd(message: Message):
@@ -1181,6 +1265,8 @@ async def drop_challenge(callback: CallbackQuery):
         c = res.scalar_one_or_none()
         if c:
             c.status = ChallengeStatus.archived
+            owner_offset = await session.scalar(select(User.utc_offset).where(User.id == c.user_id))
+            c.archived_at = (datetime.now(timezone.utc) + timedelta(hours=owner_offset or 0)).date()
             await session.commit()
             await callback.answer("челлендж отменён", show_alert=True)
             await callback.message.delete()
@@ -1895,7 +1981,7 @@ async def save_status(callback: CallbackQuery):
         )
         day = res_d.scalar_one_or_none()
 
-        if day and day.status == status:
+        if day and day.status == status and day.is_automatic is not True:
             return  # already answered at top of handler
 
         if status == DayStatus.fail:
@@ -1908,6 +1994,7 @@ async def save_status(callback: CallbackQuery):
             session.add(ChallengeDay(challenge_id=int(cid), date=d, status=status))
         else:
             day.status = status
+            day.is_automatic = False
 
         await session.commit()
         new_streak = await recalculate_streak(session, int(cid))
@@ -2125,6 +2212,7 @@ async def use_freeze(callback: CallbackQuery):
             session.add(ChallengeDay(challenge_id=int(cid), date=d, status=DayStatus.skip))
         else:
             day.status = DayStatus.skip
+            day.is_automatic = False
 
         await session.commit()
         await recalculate_streak(session, int(cid))
@@ -2149,6 +2237,7 @@ async def confirm_fail(callback: CallbackQuery):
             session.add(ChallengeDay(challenge_id=int(cid), date=d, status=DayStatus.fail))
         else:
             day.status = DayStatus.fail
+            day.is_automatic = False
         await session.commit()
         await recalculate_streak(session, int(cid))
         await session.commit()
@@ -2204,9 +2293,9 @@ async def open_settings(message: Message, state: FSMContext):
             select(User).where(User.telegram_id == message.from_user.id)
         )).scalar_one()
         await message.answer(
-            "⚙️ <b>Настройки</b>\n\nЗдесь можно изменить время напоминаний, звук и рассылку фактов.",
+            "⚙️ <b>Настройки</b>\n\nЗдесь можно изменить время напоминаний, звук, факты и отчет за месяц.",
             parse_mode=ParseMode.HTML,
-            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time, u.daily_facts_enabled)
+            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time, u.daily_facts_enabled, u.monthly_reports_enabled)
         )
 
 @router.callback_query(F.data == "set_tz_prompt")
@@ -2363,7 +2452,7 @@ async def save_challenge_time(message: Message, state: FSMContext):
         )
 
 
-@router.callback_query(F.data.in_({"toggle_silent", "toggle_policy", "toggle_daily_facts"}))
+@router.callback_query(F.data.in_({"toggle_silent", "toggle_policy", "toggle_daily_facts", "toggle_monthly_reports"}))
 async def toggles(callback: CallbackQuery):
     async with async_session_maker() as session:
         u = (await session.execute(
@@ -2375,6 +2464,9 @@ async def toggles(callback: CallbackQuery):
         elif callback.data == "toggle_daily_facts":
             u.daily_facts_enabled = not u.daily_facts_enabled
             toast = "Факт дня включен" if u.daily_facts_enabled else "Факт дня выключен. /fact по-прежнему работает"
+        elif callback.data == "toggle_monthly_reports":
+            u.monthly_reports_enabled = not u.monthly_reports_enabled
+            toast = "Отчет за месяц включен" if u.monthly_reports_enabled else "Отчет за месяц выключен"
         else:
             u.missed_day_policy = (
                 DayStatus.fail if u.missed_day_policy == DayStatus.skip else DayStatus.skip
@@ -2382,7 +2474,7 @@ async def toggles(callback: CallbackQuery):
             toast = "😵 пропущенный день → срыв" if u.missed_day_policy == DayStatus.fail else "⏭ пропущенный день → автопропуск"
         await session.commit()
         await callback.message.edit_reply_markup(
-            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time, u.daily_facts_enabled)
+            reply_markup=settings_keyboard(u.silent_mode, u.missed_day_policy, u.report_time, u.daily_facts_enabled, u.monthly_reports_enabled)
         )
         await callback.answer(toast)
 
@@ -2557,11 +2649,12 @@ async def auto_skip_task():
                         ChallengeDay.date == yesterday
                     ))
                 )
-                if not day_res.scalar_one_or_none():
+                if yesterday >= c.start_date and (c.target_date is None or yesterday <= c.target_date) and not day_res.scalar_one_or_none():
                     session.add(ChallengeDay(
                         challenge_id=c.id,
                         date=yesterday,
-                        status=u.missed_day_policy
+                        status=u.missed_day_policy,
+                        is_automatic=True,
                     ))
                     await session.commit()
                     await recalculate_streak(session, c.id)
@@ -2696,6 +2789,34 @@ async def weekly_stats_task(bot: Bot):
                 await session.commit()
             except Exception:
                 logger.warning(f"не удалось отправить недельную сводку user_id={u.telegram_id}", exc_info=True)
+
+async def monthly_report_task(bot: Bot):
+    now = datetime.now(timezone.utc)
+    async with async_session_maker() as session:
+        candidates = (await session.execute(
+            select(User.telegram_id, User.utc_offset, User.last_monthly_report_for)
+            .where(User.monthly_reports_enabled.is_(True), User.utc_offset.is_not(None))
+        )).all()
+    for telegram_id, offset, last_sent in candidates:
+        due = report_due(now, offset)
+        if due is None or due == last_sent:
+            continue
+        try:
+            async with async_session_maker() as session:
+                reserved = await reserve_monthly_report(session, telegram_id, now, get_challenge_name)
+            if reserved is None:
+                continue
+            text, month, silent = reserved
+            kb = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🗓 Открыть отчет и календарь", callback_data=f"pmonth:{month:%Y%m}:0")
+            ]])
+            await bot.send_message(
+                telegram_id, text, reply_markup=kb, parse_mode=ParseMode.HTML,
+                disable_notification=silent,
+            )
+        except Exception:
+            logger.warning("не удалось отправить отчет за месяц", exc_info=True)
+
 
 async def daily_fact_task(bot: Bot) -> None:
     """Send at most one new fact per user in their local 10:00 hour."""
@@ -2921,6 +3042,7 @@ async def main():
     scheduler.add_job(auto_skip_task,    "interval", minutes=1)
     scheduler.add_job(weekly_stats_task, "interval", minutes=1, args=[bot])
     scheduler.add_job(motivation_task,   "interval", minutes=1, args=[bot])
+    scheduler.add_job(monthly_report_task, "interval", minutes=5, args=[bot])
     scheduler.add_job(daily_fact_task,   "interval", minutes=1, args=[bot])
     scheduler.start()
     asyncio.create_task(_ai_worker(redis_client))
