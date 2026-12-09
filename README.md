@@ -13,7 +13,7 @@ Telegram bot for breaking bad habits. Track streaks, get AI coaching, earn stars
 - Freezes (lives) to save streaks when you slip
 - AI coach (Google Gemini) responds with encouragement, adapting to how you write and to your streak
 - Gentle AI nudge when you forget to check in
-- Daily fact pulled from a live web search (animal or historical, picked at random) at 10:00, plus `/fact` for one on demand
+- Sourced daily facts at 10:00 local time, with an opt-out in settings. `/fact` shares the same persistent, per-user history; once the catalog is exhausted, no old facts are recycled.
 - Weekly digest with AI commentary
 - Gamification: XP, ranks, heatmap of last 7 days
 - Telegram Stars for premium (custom challenges, extra freezes)
@@ -100,7 +100,7 @@ Telegram бот для отказа от вредных привычек. Стр
 - Заморозки (жизни) для спасения стрика при срыве
 - AI-коуч (Google Gemini) с поддерживающими ответами — подстраивается под манеру речи и стрик
 - Мягкое AI-напоминание, если забыл отметиться
-- Ежедневный факт через живой веб-поиск (про животных или исторический — случайно) в 10:00, плюс `/fact` по требованию
+- Факт со ссылкой на источник в 10:00 по местному времени. Рассылку можно отключить в настройках. Команда `/fact` использует ту же историю, поэтому факты не повторяются, даже после перезапуска.
 - Еженедельная сводка с AI-комментарием
 - Геймификация: XP, ранги, тепловая карта за 7 дней
 - Telegram Stars для премиума (свои челленджи, доп заморозки)
